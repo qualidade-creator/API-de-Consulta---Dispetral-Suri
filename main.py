@@ -11,6 +11,10 @@ import unicodedata
 import re
 import os
 
+def _norm_texto(t):
+    t = unicodedata.normalize('NFKD', str(t)).encode('ASCII', 'ignore').decode('ASCII')
+    return t.lower().strip()
+
 app = FastAPI(title="API de Consulta Dispetral")
 
 # ------------------------------------------------------------
@@ -71,6 +75,8 @@ df_cat = df_cat.rename(columns=mapa)
 df_cat["codigo_norm"]    = df_cat["codigo"].astype(str).str.strip().str.upper()
 df_cat["codorigem_norm"] = df_cat["codorigem"].astype(str).str.strip().str.upper()
 df_cat["est_num"] = pd.to_numeric(df_cat["estoquetotal"], errors="coerce").fillna(0)
+# Descrição normalizada (sem acento, minúscula) para busca por texto
+df_cat["desc_norm"] = df_cat["descricao"].map(_norm_texto)
 
 # Carregar correspondentes (se existir)
 df_corr = None
@@ -190,6 +196,56 @@ def buscar_correspondentes(codorigem):
             "valorIpi":        ipi if ipi_num > 0 else None,
         })
     return resultado
+
+
+# ------------------------------------------------------------
+# ENDPOINT DE BUSCA — cliente pesquisa por descrição/tipo
+# Ex: "oleo 68", "lamina patrol", "filtro de ar 580"
+# ------------------------------------------------------------
+@app.get("/buscar")
+def buscar_por_descricao(termo: str = Query(..., description="Texto digitado pelo cliente")):
+    """
+    Quebra o termo em palavras e exige que TODAS apareçam na descrição
+    (ignorando acentos). Retorna até 5 produtos distintos COM estoque,
+    do maior para o menor estoque.
+    """
+    # Palavras-conectivo que o cliente usa mas não ajudam na busca
+    STOPWORDS = {"de", "da", "do", "das", "dos", "para", "pra", "com",
+                 "e", "o", "a", "os", "as", "um", "uma", "no", "na",
+                 "tem", "preciso", "quero", "queria", "voce", "vcs"}
+
+    todas = _norm_texto(termo).split()
+    # Mantém palavras úteis: remove conectivos, mas guarda números e termos >= 2 letras
+    palavras = [p for p in todas if p not in STOPWORDS and (len(p) >= 2 or p.isdigit())]
+
+    if not palavras:
+        return {"encontrado": False, "resultados": []}
+
+    mask = pd.Series([True] * len(df_cat), index=df_cat.index)
+    for p in palavras:
+        mask &= df_cat["desc_norm"].str.contains(re.escape(p), na=False)
+
+    achou = df_cat[mask & (df_cat["est_num"] > 0)]
+
+    # Um produto por CodOrigem (o de maior estoque), até 5
+    achou = (
+        achou.sort_values("est_num", ascending=False)
+        .drop_duplicates("codorigem_norm")
+        .head(5)
+    )
+
+    if achou.empty:
+        return {"encontrado": False, "resultados": []}
+
+    resultados = []
+    for _, linha in achou.iterrows():
+        resultados.append(montar_produto(linha, linha["codorigem"]))
+
+    return {
+        "encontrado": True,
+        "quantidade": len(resultados),
+        "resultados": resultados,
+    }
 
 
 # ------------------------------------------------------------
