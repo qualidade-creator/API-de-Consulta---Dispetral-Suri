@@ -124,11 +124,19 @@ def montar_produto(linha, codigo_pesquisado):
 @app.get("/consulta")
 def consulta_unificada(q: str = Query(..., description="Código OU descrição digitada pelo cliente")):
     """
-    1. Tenta localizar 'q' como código exato na coluna 'codigo'.
-       -> se achar, aplica a regra de múltiplas ocorrências e devolve o produto.
-    2. Se não for um código válido, busca 'q' por palavras na descrição.
-       -> devolve até 5 produtos distintos com estoque.
-    O campo 'tipoBusca' diz como foi resolvido: "codigo" ou "descricao".
+    RETORNO SEMPRE NO MESMO FORMATO, seja busca por código ou descrição:
+
+    {
+      "encontrado": true/false,
+      "tipoBusca": "codigo" | "descricao",
+      "quantidade": N,
+      "resultados": [ {produto}, {produto}, ... ],   <- SEMPRE um array
+      "correspondentes": [ ... ]                      <- só quando item zerado/ausente
+    }
+
+    - Busca por código: 'resultados' tem 1 item (ou vazio + correspondentes).
+    - Busca por descrição: 'resultados' tem até 5 itens.
+    A Suri sempre lê de resultados[0], resultados[1]... — caminho fixo.
     """
     termo = str(q).strip()
     cod = termo.upper()
@@ -136,27 +144,55 @@ def consulta_unificada(q: str = Query(..., description="Código OU descrição d
     # --- Tentativa 1: código exato ---
     achou_cod = df_cat[df_cat["codigo_norm"] == cod]
     if not achou_cod.empty:
-        resultado = consultar_produto(codigo=termo)
-        if isinstance(resultado, dict):
-            resultado["tipoBusca"] = "codigo"
-        return resultado
+        codorigem = achou_cod.iloc[0]["codorigem_norm"]
+        todas = df_cat[df_cat["codorigem_norm"] == codorigem]
+        com_estoque = todas[todas["est_num"] > 0]
+
+        if not com_estoque.empty:
+            linha = com_estoque.sort_values("est_num", ascending=False).iloc[0]
+            return {
+                "encontrado": True,
+                "tipoBusca": "codigo",
+                "disponivel": True,
+                "quantidade": 1,
+                "resultados": [montar_produto(linha, termo)],
+                "correspondentes": [],
+            }
+        else:
+            # Código existe mas está zerado -> correspondentes
+            linha = todas.iloc[0]
+            return {
+                "encontrado": True,
+                "tipoBusca": "codigo",
+                "disponivel": False,
+                "quantidade": 0,
+                "resultados": [],
+                "produtoZerado": montar_produto(linha, termo),
+                "correspondentes": buscar_correspondentes(codorigem),
+            }
 
     # --- Tentativa 2: busca por descrição ---
     resultado_desc = buscar_por_descricao(termo=termo)
-    resultado_desc["tipoBusca"] = "descricao"
+    if resultado_desc.get("encontrado"):
+        return {
+            "encontrado": True,
+            "tipoBusca": "descricao",
+            "disponivel": True,
+            "quantidade": resultado_desc["quantidade"],
+            "resultados": resultado_desc["resultados"],
+            "correspondentes": [],
+        }
 
-    # Se a descrição não achou nada, ainda tenta correspondentes do termo como código
-    if not resultado_desc.get("encontrado"):
-        corr = buscar_correspondentes(cod)
-        if corr:
-            return {
-                "encontrado": False,
-                "tipoBusca": "codigo",
-                "motivo": "codigo_zerado_ou_ausente",
-                "correspondentes": corr,
-            }
-
-    return resultado_desc
+    # --- Nada por descrição: tenta correspondentes do termo como código ---
+    corr = buscar_correspondentes(cod)
+    return {
+        "encontrado": False,
+        "tipoBusca": "nenhum",
+        "disponivel": False,
+        "quantidade": 0,
+        "resultados": [],
+        "correspondentes": corr,
+    }
 
 
 # ------------------------------------------------------------
