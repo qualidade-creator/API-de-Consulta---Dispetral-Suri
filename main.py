@@ -118,7 +118,49 @@ def montar_produto(linha, codigo_pesquisado):
 
 
 # ------------------------------------------------------------
-# ENDPOINT PRINCIPAL — consulta um produto por código
+# ENDPOINT UNIFICADO — a Suri sempre chama este.
+# Tenta como CÓDIGO primeiro; se não achar, busca por DESCRIÇÃO.
+# ------------------------------------------------------------
+@app.get("/consulta")
+def consulta_unificada(q: str = Query(..., description="Código OU descrição digitada pelo cliente")):
+    """
+    1. Tenta localizar 'q' como código exato na coluna 'codigo'.
+       -> se achar, aplica a regra de múltiplas ocorrências e devolve o produto.
+    2. Se não for um código válido, busca 'q' por palavras na descrição.
+       -> devolve até 5 produtos distintos com estoque.
+    O campo 'tipoBusca' diz como foi resolvido: "codigo" ou "descricao".
+    """
+    termo = str(q).strip()
+    cod = termo.upper()
+
+    # --- Tentativa 1: código exato ---
+    achou_cod = df_cat[df_cat["codigo_norm"] == cod]
+    if not achou_cod.empty:
+        resultado = consultar_produto(codigo=termo)
+        if isinstance(resultado, dict):
+            resultado["tipoBusca"] = "codigo"
+        return resultado
+
+    # --- Tentativa 2: busca por descrição ---
+    resultado_desc = buscar_por_descricao(termo=termo)
+    resultado_desc["tipoBusca"] = "descricao"
+
+    # Se a descrição não achou nada, ainda tenta correspondentes do termo como código
+    if not resultado_desc.get("encontrado"):
+        corr = buscar_correspondentes(cod)
+        if corr:
+            return {
+                "encontrado": False,
+                "tipoBusca": "codigo",
+                "motivo": "codigo_zerado_ou_ausente",
+                "correspondentes": corr,
+            }
+
+    return resultado_desc
+
+
+# ------------------------------------------------------------
+# ENDPOINT POR CÓDIGO (usado internamente e disponível solto)
 # ------------------------------------------------------------
 @app.get("/produto")
 def consultar_produto(codigo: str = Query(..., description="Código pesquisado pelo cliente")):
