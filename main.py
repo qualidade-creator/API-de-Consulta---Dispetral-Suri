@@ -96,6 +96,32 @@ if os.path.exists(ARQ_CORRESPONDENTE):
 
 print(f"Catálogo carregado: {len(df_cat)} linhas")
 
+# ------------------------------------------------------------
+# Carregar o mapa codProduto -> codItem (código interno)
+# dim_coditem.csv tem as colunas: codProduto, codItem
+# ------------------------------------------------------------
+ARQ_DIM = os.path.join(PASTA, "dim_coditem.csv")
+MAPA_CODITEM = {}
+if os.path.exists(ARQ_DIM):
+    dim = pd.read_csv(ARQ_DIM)
+    dim["codprod_norm"] = dim["codProduto"].astype(str).str.strip().str.upper()
+    # Dicionário { CODORIGEM: codItem } — busca instantânea
+    MAPA_CODITEM = dict(zip(dim["codprod_norm"], dim["codItem"]))
+    print(f"Mapa codItem carregado: {len(MAPA_CODITEM)} produtos")
+
+
+def obter_coditem(codorigem):
+    """Retorna o codItem (código interno) do CodOrigem, ou None se não houver."""
+    chave = str(codorigem).strip().upper()
+    valor = MAPA_CODITEM.get(chave)
+    if valor is None:
+        return None
+    # Garantir que vai como string limpa no JSON (sem .0 de float)
+    try:
+        return str(int(valor))
+    except (ValueError, TypeError):
+        return str(valor)
+
 
 # ------------------------------------------------------------
 # Função auxiliar — monta a resposta de um produto a partir da linha
@@ -109,6 +135,7 @@ def montar_produto(linha, codigo_pesquisado):
 
     return {
         "codigoDispetral":  linha["codorigem"],
+        "codItem":          obter_coditem(linha["codorigem"]),
         "codigoPesquisado": codigo_pesquisado,
         "descricao":        linha["descricao"],
         "precoVenda":       linha["precovenda"],
@@ -268,6 +295,7 @@ def buscar_correspondentes(codorigem):
             ipi_num = 0
         resultado.append({
             "codigoDispetral": linha["codcorrespondente"],
+            "codItem":         obter_coditem(linha["codcorrespondente"]),
             "descricao":       linha["descricao"],
             "precoVenda":      linha["precovenda"],
             "estoque":         int(linha["est_num"]),
